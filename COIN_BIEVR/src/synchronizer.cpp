@@ -5,25 +5,84 @@
 
 namespace coin_bievr {
 
-bool Synchronizer::addImu(const ImuMeasurement& imu) {
-  if (!imu_queue_.empty() && imu.stamp < imu_queue_.back().stamp) {
-    LOG(W, "IMU measurement at " << imu.stamp << " out of order. Skipping.");
-    return false;
+namespace {
+// Warn when the worker falls this many frames behind the sensor data.
+constexpr size_t kBacklogWarnFrames = 5;
+}  // namespace
+
+Synchronizer::Synchronizer(std::shared_ptr<Pipeline> pipeline, bool threaded)
+    : pipeline_(pipeline), threaded_(threaded) {
+  if (threaded_) {
+    worker_ = std::thread(&Synchronizer::workerLoop, this);
   }
-  imu_queue_.push_back(imu);
-  synchronizeData();
+}
+
+Synchronizer::~Synchronizer() { stop(); }
+
+void Synchronizer::stop() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stop_ = true;
+  }
+  frame_cv_.notify_all();
+  if (worker_.joinable()) worker_.join();
+}
+
+bool Synchronizer::addImu(const ImuMeasurement& imu) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!imu_queue_.empty() && imu.stamp < imu_queue_.back().stamp) {
+      LOG(W, "IMU measurement at " << imu.stamp << " out of order. Skipping.");
+      return false;
+    }
+    imu_queue_.push_back(imu);
+    synchronizeData();
+  }
+  if (threaded_) frame_cv_.notify_one();
+  // After synchronizeData, so in synchronous mode a frame that this sample
+  // completed has already re-anchored the propagation.
+  pipeline_->propagateImu(imu);
   return true;
 }
 
 bool Synchronizer::addPointcloud(const StampedIntensityPointcloud& cloud) {
-  if (!point_queue_.empty() && cloud.end_stamp < point_queue_.back().end_stamp) {
-    LOG(W, "Pointcloud out of order. Time " << cloud.end_stamp << " smaller than "
-                                            << point_queue_.back().end_stamp << ". Skipping.");
-    return false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!point_queue_.empty() && cloud.end_stamp < point_queue_.back().end_stamp) {
+      LOG(W, "Pointcloud out of order. Time " << cloud.end_stamp << " smaller than "
+                                              << point_queue_.back().end_stamp << ". Skipping.");
+      return false;
+    }
+    point_queue_.push_back(cloud);
+    synchronizeData();
   }
-  point_queue_.push_back(cloud);
-  synchronizeData();
+  if (threaded_) frame_cv_.notify_one();
   return true;
+}
+
+void Synchronizer::workerLoop() {
+  while (true) {
+    Frame frame;
+    size_t backlog = 0;
+    {
+      std::unique_lock<std::mutex> lock(mutex_);
+      frame_cv_.wait(lock, [this] { return stop_ || !frames_.empty(); });
+      if (stop_) return;
+      frame = std::move(frames_.front());
+      frames_.pop_front();
+      backlog = frames_.size();
+    }
+    if (backlog >= kBacklogWarnFrames) {
+      LOG_EVERY(W, 50, "Processing is " << backlog << " frames behind the sensor data.");
+    }
+    try {
+      pipeline_->processFrame(frame.imu, frame.cloud);
+    } catch (const std::exception& e) {
+      // Publishing can throw while the middleware shuts down; do not take the
+      // process down with an exception escaping the thread.
+      LOG(E, "Exception while processing frame: " << e.what());
+    }
+  }
 }
 
 void Synchronizer::synchronizeData() {
@@ -77,7 +136,11 @@ void Synchronizer::synchronizeData() {
     }
   }
 
-  pipeline_->processFrame(imu_data, pointcloud);
+  if (threaded_) {
+    frames_.push_back({std::move(imu_data), std::move(point_queue_.front())});
+  } else {
+    pipeline_->processFrame(imu_data, pointcloud);
+  }
   point_queue_.pop_front();
 }
 

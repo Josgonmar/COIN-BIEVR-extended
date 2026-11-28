@@ -41,8 +41,11 @@ int main(int argc, char** argv) {
   LOG(I, config.max_num_threads > 0, "TBB parallelism limited to " << n_threads << " threads.");
 
   auto pipeline = std::make_shared<coin_bievr::Pipeline>(config.pipeline_config);
-  auto synchronizer = std::make_shared<coin_bievr::Synchronizer>(pipeline);
   auto lio_pub = std::make_shared<coin_bievr::Publisher>(node, pipeline, "coin_bievr");
+  // The IMU-rate odometry needs the IMU callback to keep running while a scan is
+  // processed, so the pipeline runs on the synchronizer's worker thread.
+  auto synchronizer = std::make_shared<coin_bievr::Synchronizer>(pipeline,
+                                                                /*threaded=*/true);
 
   // ROS2 has no ShapeShifter: discover the pointcloud topic's type from the
   // graph, then use a generic (serialized) subscription to handle whichever of
@@ -109,6 +112,7 @@ int main(int argc, char** argv) {
       });
 
   rclcpp::spin(node);
+  synchronizer->stop();
   rclcpp::shutdown();
   return 0;
 }

@@ -17,6 +17,7 @@ Pipeline::Pipeline(const Config& config) : config_(config) {
   if (config_.publish_intensity_map) {
     intensity_mesh_builder_ = std::make_unique<IntensityMeshBuilder>(config_.intensity_map);
   }
+  imu_propagator_ = std::make_unique<ImuPropagator>();
 
   if (!config_.log_path.empty()) {
     LOG(I, "Logging to " << config_.log_path);
@@ -151,6 +152,7 @@ void Pipeline::processFrame(const std::vector<ImuMeasurement>& imu_data,
   if (points_filtered_I.empty()) {
     LOG(W, "No pointcloud data to process.");
     addState(imu.back().stamp, x_j_pred.quat, x_j_pred.p, x_j_pred.v);
+    updateImuPropagator(imu_data.back());
     publishLatestState(header);
     return;
   }
@@ -168,6 +170,7 @@ void Pipeline::processFrame(const std::vector<ImuMeasurement>& imu_data,
   if (phase_ == Phase::NeedMap) {
     tryInitMap(imu_data.back().stamp, x_j_pred, T_W_I_init, points_undistorted_I, intensities,
                ranges, header);
+    updateImuPropagator(imu_data.back());
     return;
   }
 
@@ -206,6 +209,9 @@ void Pipeline::processFrame(const std::vector<ImuMeasurement>& imu_data,
   }
   optimizeInertialWindow();
   imu_opt.Stop();
+  // After the inertial optimization, so the propagation starts from the refined
+  // velocity and biases.
+  updateImuPropagator(imu_data.back());
 
   // Publish results
   timing::Timer pub_time("08_publish");
@@ -467,6 +473,33 @@ bool Pipeline::optimizeInertialWindow() {
   return true;
 }
 
+void Pipeline::propagateImu(const ImuMeasurement& imu) {
+  Odometry odom;
+  if (!imu_propagator_->addImu(imu, odom)) return;
+  // The map -> body TF at IMU rate. Each scan stamp also gets a corrected entry
+  // from publishLatestState.
+  odom.broadcast_tf = true;
+  const Header header{imu.stamp, imu_odom_seq_++, config_.map_frame};
+  publish(odom, header, "imu/odom", config_.body_frame);
+}
+
+void Pipeline::updateImuPropagator(const ImuMeasurement& anchor_imu) {
+  if (states_.empty()) return;
+  const auto& [stamp, state] = *states_.rbegin();
+  if (stamp != anchor_imu.stamp) return;  // no new state this frame
+  ImuPropagator::Anchor anchor;
+  anchor.stamp = stamp;
+  anchor.quat = state.quat;
+  anchor.p = state.p;
+  anchor.v = state.v;
+  anchor.acc_bias = acc_bias_;
+  anchor.gyro_bias = gyro_bias_;
+  anchor.gravity = gravity_dir_ * kGMagnitude;
+  anchor.acc_scale = imu_acc_scale_;
+  anchor.imu = anchor_imu;
+  imu_propagator_->reset(anchor);
+}
+
 void Pipeline::publishFrame(const Header& header, const Transform& T_W_I,
                             const Pointcloud& full_registered, const Pointcloud& source_filtered,
                             const Pointcloud& source_coarse, const Pointcloud& source_fine,
@@ -529,6 +562,10 @@ void Pipeline::publishLatestState(const Header& header) {
   // comes straight from the latest gyro measurement (already in the body frame).
   odom.linear_velocity = latest_state.quat.conjugate() * latest_state.v;
   odom.angular_velocity = latest_gyro_;
+  // The TF stream is IMU rate (propagateImu). This adds the corrected pose at the
+  // scan stamp: the IMU-rate TF there was predicted before the scan was
+  // registered, and the TF buffer slots it in between the IMU-rate entries.
+  odom.broadcast_tf = true;
   publish(odom, header, "odom", config_.body_frame);
   publish(acc_bias_, header, "bias/acc");
   publish(gyro_bias_, header, "bias/gyro");

@@ -1,11 +1,13 @@
 #ifndef COIN_BIEVR_PIPELINE_H_
 #define COIN_BIEVR_PIPELINE_H_
 
+#include <atomic>
 #include <typeindex>
 
 #include "coin_bievr/base_intensity_projector.h"
 #include "coin_bievr/coin_bievr_map.h"
 #include "coin_bievr/imu_integrator.h"
+#include "coin_bievr/imu_propagator.h"
 #include "coin_bievr/intensity_mesh.h"
 #include "coin_bievr/log++.h"
 #include "coin_bievr/ls_optimizer.h"
@@ -60,6 +62,11 @@ class Pipeline {
   void processFrame(const std::vector<ImuMeasurement>& imu_data,
                     const StampedIntensityPointcloud& pointcloud);
 
+  // Publishes the IMU-rate odometry ("imu/odom") and the map -> body TF for one
+  // raw IMU sample; publishLatestState adds the corrected TF at each scan stamp. Only touches the propagator, never the estimator state, so
+  // it is safe to call from a different thread than processFrame.
+  void propagateImu(const ImuMeasurement& imu);
+
   template <typename T>
   void registerPublisher(std::function<void(const T&, const Header&, const std::string& topic,
                                             const std::string& child_frame)>
@@ -93,6 +100,8 @@ class Pipeline {
   bool addState(const uint64_t time, const Quaternion& quat, const V3& p, const V3& v);
   bool addImuIntegrator(ImuIntegratorPtr imu_integrator);
   bool optimizeInertialWindow();
+  // Hands the newest state to the IMU propagator, if that state is at anchor_imu's stamp.
+  void updateImuPropagator(const ImuMeasurement& anchor_imu);
 
   // Publishing
   template <typename T>
@@ -157,6 +166,10 @@ class Pipeline {
   std::unique_ptr<IntensityMeshBuilder> intensity_mesh_builder_;
   uint64_t last_intensity_map_stamp_ = 0;
   bool intensity_map_warned_ = false;
+
+  // IMU-rate odometry and TF (propagateImu). Thread-safe on its own.
+  std::unique_ptr<ImuPropagator> imu_propagator_;
+  std::atomic<uint32_t> imu_odom_seq_{0};
 };
 }  // namespace coin_bievr
 

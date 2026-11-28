@@ -23,6 +23,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 find_package(Eigen3 REQUIRED)
 find_package(Ceres REQUIRED)
 find_package(TBB REQUIRED)
+find_package(Threads REQUIRED)  # Synchronizer worker thread
 find_package(glog QUIET)  # usually re-exported transitively by Ceres
 # Only the intensity projector uses OpenCV, for the per-scan image filtering.
 find_package(OpenCV REQUIRED COMPONENTS core imgproc)
@@ -38,6 +39,7 @@ add_library(${PROJECT_NAME}
   src/spherical_projector.cpp
   src/pipeline.cpp
   src/imu_integrator.cpp
+  src/imu_propagator.cpp
   src/inertial_factor.cpp
   src/intensity_mesh.cpp
   src/ls_optimizer.cpp
@@ -75,6 +77,7 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   Eigen3::Eigen
   Ceres::ceres
   TBB::tbb
+  Threads::Threads
   opencv_core
   opencv_imgproc
 )

@@ -36,8 +36,10 @@ int main(int argc, char** argv) {
 
   std::shared_ptr<coin_bievr::Pipeline> pipeline =
       std::make_shared<coin_bievr::Pipeline>(config.pipeline_config);
-  coin_bievr::Synchronizer synchronizer(pipeline);
   coin_bievr::Publisher lio_pub(nh, pipeline, "coin_bievr");
+  // The IMU-rate odometry needs the IMU callback to keep running while a scan is
+  // processed, so the pipeline runs on the synchronizer's worker thread.
+  coin_bievr::Synchronizer synchronizer(pipeline, /*threaded=*/true);
 
   ros::Subscriber pointcloud_sub = nh.subscribe<topic_tools::ShapeShifter>(
       config.topic_config.pointcloud_topic, 100000,
@@ -98,6 +100,7 @@ int main(int argc, char** argv) {
       });
 
   ros::spin();
+  synchronizer.stop();
 
   return 0;
 }

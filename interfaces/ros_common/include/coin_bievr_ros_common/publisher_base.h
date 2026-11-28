@@ -17,6 +17,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <typeinfo>
 #include <unordered_map>
@@ -57,34 +58,38 @@ class PublisherBase {
   bool publishImpl(const Pointcloud& cloud, const Header& header, const std::string& topic,
                    const std::string& /*child_frame*/) {
     typename Backend::PointCloud2 msg;
-    if (!getOrAdvertise<typename Backend::PointCloud2>(topic)) return false;
+    auto* pub = getOrAdvertise<typename Backend::PointCloud2>(topic);
+    if (!pub) return false;
     headerToMsg(header, msg.header);
     pointCloudToMsg(cloud, msg);
-    publishers_[topic].publish(msg);
+    pub->publish(msg);
     return true;
   }
 
   bool publishImpl(const IntensityPointcloud& cloud, const Header& header, const std::string& topic,
                    const std::string& /*child_frame*/) {
     typename Backend::PointCloud2 msg;
-    if (!getOrAdvertise<typename Backend::PointCloud2>(topic)) return false;
+    auto* pub = getOrAdvertise<typename Backend::PointCloud2>(topic);
+    if (!pub) return false;
     headerToMsg(header, msg.header);
     pointCloudToMsg(cloud, msg);
-    publishers_[topic].publish(msg);
+    pub->publish(msg);
     return true;
   }
 
   bool publishImpl(const Odometry& odometry, const Header& header, const std::string& topic,
                    const std::string& child_frame) {
     typename Backend::Odometry odom_msg;
-    if (!getOrAdvertise<typename Backend::Odometry>(topic)) return false;
+    auto* pub = getOrAdvertise<typename Backend::Odometry>(topic);
+    if (!pub) return false;
     headerToMsg(header, odom_msg.header);
     odom_msg.child_frame_id = child_frame;
     transformToMsg(odometry.pose, odom_msg.pose.pose);
     // Twist is expressed in the child (body) frame.
     vecToMsg(odometry.linear_velocity, odom_msg.twist.twist.linear);
     vecToMsg(odometry.angular_velocity, odom_msg.twist.twist.angular);
-    publishers_[topic].publish(odom_msg);
+    pub->publish(odom_msg);
+    if (!odometry.broadcast_tf) return true;
 
     // Mirror the pose as a TF transform.
     typename Backend::TransformStamped transform_msg;
@@ -100,10 +105,11 @@ class PublisherBase {
                    const std::string& /*child_frame*/) {
     if (image.size() == 0) return false;
     typename Backend::Image msg;
-    if (!getOrAdvertise<typename Backend::Image>(topic)) return false;
+    auto* pub = getOrAdvertise<typename Backend::Image>(topic);
+    if (!pub) return false;
     headerToMsg(header, msg.header);
     imageToMsg(image, msg);
-    publishers_[topic].publish(msg);
+    pub->publish(msg);
     return true;
   }
 
@@ -112,11 +118,12 @@ class PublisherBase {
   bool publishImpl(const IntensityMesh& mesh, const Header& header, const std::string& topic,
                    const std::string& /*child_frame*/) {
     typename Backend::NvbloxMesh msg;
-    if (!getOrAdvertise<typename Backend::NvbloxMesh>(topic)) return false;
+    auto* pub = getOrAdvertise<typename Backend::NvbloxMesh>(topic);
+    if (!pub) return false;
     headerToMsg(header, msg.header);
     Backend::setBlockSize(msg, mesh.block_size);
     intensityMeshToMsg(mesh, msg);
-    publishers_[topic].publish(msg);
+    pub->publish(msg);
     return true;
   }
 #endif
@@ -125,37 +132,49 @@ class PublisherBase {
   bool publishImpl(const DegeneracyInfo& degeneracy, const Header& header,
                    const std::string& topic, const std::string& /*child_frame*/) {
     typename Backend::MarkerArray msg;
-    if (!getOrAdvertise<typename Backend::MarkerArray>(topic)) return false;
+    auto* pub = getOrAdvertise<typename Backend::MarkerArray>(topic);
+    if (!pub) return false;
     typename Backend::MarkerArray::_markers_type::value_type::_header_type header_msg;
     headerToMsg(header, header_msg);
     degeneracyToMsg(degeneracy, header_msg, msg);
-    publishers_[topic].publish(msg);
+    pub->publish(msg);
     return true;
   }
 
   bool publishImpl(const V3& vec, const Header& header, const std::string& topic,
                    const std::string& /*child_frame*/) {
     typename Backend::Vector3Stamped msg;
-    if (!getOrAdvertise<typename Backend::Vector3Stamped>(topic)) return false;
+    auto* pub = getOrAdvertise<typename Backend::Vector3Stamped>(topic);
+    if (!pub) return false;
     headerToMsg(header, msg.header);
     vecToMsg(vec, msg.vector);
-    publishers_[topic].publish(msg);
+    pub->publish(msg);
     return true;
   }
 
   // Look up (or lazily advertise) the publisher for `topic`, verifying that its
-  // message type matches any previously advertised one. Returns false on a
+  // message type matches any previously advertised one. Returns nullptr on a
   // type mismatch (the message is then dropped by the caller).
+  //
+  // The pipeline may publish from two threads (the IMU-rate odometry runs on the
+  // sensor callback, the rest on the processing thread), so the map is guarded.
+  // Only the lookup is locked: the returned pointer stays valid because
+  // unordered_map never moves its elements, and the ROS publish itself is
+  // thread-safe, so a large cloud never holds up the IMU-rate odometry.
   template <typename MsgT>
-  bool getOrAdvertise(const std::string& topic) {
+  typename Backend::TypedPublisher* getOrAdvertise(const std::string& topic) {
+    std::lock_guard<std::mutex> lock(publishers_mutex_);
     auto it = publishers_.find(topic);
     if (it == publishers_.end()) {
-      backend_.template advertise<MsgT>(publishers_[topic], resolveTopic(topic));
-    } else if (!it->second.isSameType(typeid(MsgT))) {
-      LOG(W, "Publisher type mismatch for topic " << topic);
-      return false;
+      auto& pub = publishers_[topic];
+      backend_.template advertise<MsgT>(pub, resolveTopic(topic));
+      return &pub;
     }
-    return true;
+    if (!it->second.isSameType(typeid(MsgT))) {
+      LOG(W, "Publisher type mismatch for topic " << topic);
+      return nullptr;
+    }
+    return &it->second;
   }
 
   template <typename T>
@@ -179,6 +198,7 @@ class PublisherBase {
 
   Backend backend_;
   std::string ns_;
+  std::mutex publishers_mutex_;
   std::unordered_map<std::string, typename Backend::TypedPublisher> publishers_;
 };
 

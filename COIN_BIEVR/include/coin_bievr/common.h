@@ -158,6 +158,7 @@ struct Odometry {
   Transform pose;       // T_W_B (pose in the map/world frame)
   V3 linear_velocity;   // linear velocity expressed in the body frame
   V3 angular_velocity;  // angular velocity expressed in the body frame
+  bool broadcast_tf = true;  // also send the pose on TF (parent -> child frame)
 };
 
 template <typename PointT>

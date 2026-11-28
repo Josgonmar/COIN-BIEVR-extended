@@ -620,6 +620,25 @@ moderate.
 
 </details>
 
+# Extensions
+
+Additions to the original COIN-BIEVR code made in this fork.
+
+## High-frequency IMU-rate odometry
+
+Besides the LiDAR-rate odometry (`/coin_bievr/odom`), COIN-BIEVR publishes
+odometry at IMU rate on `/coin_bievr/imu/odom`. Both use the same frames
+(`map.frame` -> `imu.frame`). The `map.frame` -> `imu.frame` TF is broadcast
+at IMU rate from the IMU-rate odometry. Each scan timestamp also gets the
+corrected pose from the registration. The IMU-rate TF at that time was
+predicted before the scan was registered, so a TF lookup at the scan time
+(e.g. for `points/undistorted`) returns the registered pose.
+
+After every registration, the newest state (pose, velocity, biases and gravity)
+is handed to a separate IMU propagator. The propagator then integrates each new
+IMU sample from that state until the next scan has been registered. It never
+feeds back into the estimator, so the LiDAR-rate results do not change.
+
 # Acknowledgements
 We thank the authors of [DLIO](https://github.com/vectr-ucla/direct_lidar_inertial_odometry), [Wavemap](https://github.com/ethz-asl/wavemap) and [UGPM](https://github.com/UTS-RI/ugpm) for open-sourcing their works that served as an inspiration for us.
 We used [ascii-image-converter](https://github.com/TheZoraiz/ascii-image-converter) for our ascii art.
