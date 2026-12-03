@@ -29,6 +29,14 @@ struct RegistrationConfig {
   bool intensity_residual = false;
   double intensity_weight = 0.0015;
   double huber_delta_intensity = 0.1;
+  // Two-phase robust kernel for the geometric residual. Off by default, in which case
+  // the optimizer is unchanged. When on, the registration first converges with Huber
+  // (huber_delta), which is convex and tolerates a poor initial guess, and then keeps
+  // iterating with Geman-McClure (scale gm_scale), whose weight falls to zero for large
+  // residuals, so points on moving objects or bad correspondences stop pulling on the
+  // pose. The photometric residual keeps its Huber kernel in both phases.
+  bool huber_then_gm = false;
+  double gm_scale = 0.03;
 };
 
 // Masked bilinear sample of image M. V holds the per-pixel weights, where a weight
@@ -165,14 +173,12 @@ struct Accumulator {
   Vector6 b = Vector6::Zero();
   double huber_delta = 0.2;  // default delta
   double huber_delta_intensity = 0.2;
+  // When set, the geometric residual uses Geman-McClure with scale gm_scale instead
+  // of Huber (second phase of RegistrationConfig::huber_then_gm).
+  bool geometric_gm = false;
+  double gm_scale = 0.03;
 
-  inline void addResidual(double r, const Row6* J, double delta) {
-    double abs_r = std::abs(r);
-    bool inlier = abs_r <= delta;
-    double w = inlier ? 1.0 : delta / abs_r;
-
-    error_sum += inlier ? 0.5 * r * r : delta * (abs_r - 0.5 * delta);
-
+  inline void accumulate(double w, double r, const Row6* J) {
     if (J) {
       const Vector6 wJ = w * J->transpose();
       H.noalias() += wJ * (*J);
@@ -180,9 +186,30 @@ struct Accumulator {
     }
   }
 
+  inline void addResidual(double r, const Row6* J, double delta) {
+    double abs_r = std::abs(r);
+    bool inlier = abs_r <= delta;
+    double w = inlier ? 1.0 : delta / abs_r;
+
+    error_sum += inlier ? 0.5 * r * r : delta * (abs_r - 0.5 * delta);
+    accumulate(w, r, J);
+  }
+
+  // Geman-McClure: rho(r) = 0.5 c^2 r^2 / (c^2 + r^2), IRLS weight (c^2 / (c^2 + r^2))^2.
+  inline void addResidualGM(double r, const Row6* J, double c) {
+    const double c2 = c * c;
+    const double q = c2 / (c2 + r * r);
+    error_sum += 0.5 * c2 * r * r / (c2 + r * r);
+    accumulate(q * q, r, J);
+  }
+
   inline void add(double r, const Row6* J) {
     ++count;
-    addResidual(r, J, huber_delta);
+    if (geometric_gm) {
+      addResidualGM(r, J, gm_scale);
+    } else {
+      addResidual(r, J, huber_delta);
+    }
   }
 
   // Photometric residuals share H/b with the geometric ones but get their own
@@ -232,6 +259,8 @@ class LsqRegistration {
   const Intensities* intensities_j_ = nullptr;
   std::vector<M3> skew_points_j_;
   bool converged_ = false;
+  // Second phase of huber_then_gm: the geometric residual uses Geman-McClure.
+  bool gm_phase_ = false;
   int num_effective_points_ = 0;
 };
 

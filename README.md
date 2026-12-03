@@ -639,6 +639,41 @@ is handed to a separate IMU propagator. The propagator then integrates each new
 IMU sample from that state until the next scan has been registered. It never
 feeds back into the estimator, so the LiDAR-rate results do not change.
 
+## Two-phase robust kernel (Huber → Geman–McClure)
+
+By default the geometric residual of the scan-to-map registration uses a Huber
+kernel with a fixed threshold (`huber_delta`). Huber is convex, so it tolerates a
+poor initial guess, but it never ignores a point: every residual beyond the
+threshold still pulls on the pose with the same force. Points on moving objects or
+wrong correspondences therefore bias the result. A redescending kernel such as
+Geman–McClure lets the weight of far-off residuals fall to zero, but it is
+non-convex and fails when the initial guess is poor.
+
+With `huber_then_gm` enabled, the registration does both (at a small processing time increase), in two phases:
+
+1. **Huber** (`huber_delta`) until the Levenberg–Marquardt steps converge, which
+   brings the pose close to the solution;
+2. **Geman–McClure** (`gm_scale`) from there until convergence again. Its weight is
+   `(c² / (c² + r²))²`, so residuals of a few `gm_scale` barely count.
+
+Enable it in `config/params.yaml`:
+
+```yaml
+optimization:
+  huber_then_gm: True
+  gm_scale: 0.03 # Geman-McClure scale of the second phase [m]
+```
+
+Details:
+
+- It is off by default. With `huber_then_gm: False` the registration is unchanged.
+- Only the geometric residual switches kernel. The photometric residual keeps its
+  Huber kernel (`huber_delta_intensity`) in both phases.
+- The kernel switch restarts the Levenberg–Marquardt damping, since the cost
+  function changes.
+- Both phases share the existing `max_iterations` budget (20 outer iterations). If
+  Huber has not converged by then, the result is the plain Huber one.
+
 # Acknowledgements
 We thank the authors of [DLIO](https://github.com/vectr-ucla/direct_lidar_inertial_odometry), [Wavemap](https://github.com/ethz-asl/wavemap) and [UGPM](https://github.com/UTS-RI/ugpm) for open-sourcing their works that served as an inspiration for us.
 We used [ascii-image-converter](https://github.com/TheZoraiz/ascii-image-converter) for our ascii art.

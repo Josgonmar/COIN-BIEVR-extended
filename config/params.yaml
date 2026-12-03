@@ -15,6 +15,11 @@ preprocess:
 
 optimization:
   huber_delta: 0.1 # Huber norm threshold
+  # Two-phase kernel for the geometric residual: converge with Huber first, then
+  # continue with Geman-McClure, which ignores large residuals (moving objects, bad
+  # correspondences). Off keeps the plain Huber registration.
+  huber_then_gm: True
+  gm_scale: 0.03 # Geman-McClure scale of the second phase [m]
   # Photometric residual. Requires an `image` block in the sensor config: the weight
   # below assumes the projector's normalized 0-255 output, not raw sensor units.
   intensity_residual: True
@@ -32,7 +37,7 @@ imu:
     frame: "imu"
 
 debug:
-  publish_all_clouds: False # Publish all clouds (fine, coarse, deskewed)
+  publish_all_clouds: True # Publish all clouds (fine, coarse, deskewed)
   publish_degeneracy: False # Degenerate directions as arrows (needs the intensity residual)
   publish_images: False # Publish the projected intensity images. Needs an `image` block
   # Intensity map around the robot as a mesh (nvblox_msgs/Mesh, shown with the

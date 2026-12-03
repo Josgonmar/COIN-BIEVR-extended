@@ -167,6 +167,10 @@ inline void printConfigOverview(const Config& config) {
   os << "  informed_sampling:    " << yn(hc.preprocess.informed_sampling) << "\n";
   os << "optimization:\n";
   os << "  huber_delta:          " << hc.registration.huber_delta << "\n";
+  os << "  huber_then_gm:        " << yn(hc.registration.huber_then_gm) << "\n";
+  if (hc.registration.huber_then_gm) {
+    os << "  gm_scale:             " << hc.registration.gm_scale << "\n";
+  }
   os << "  img_residual:         " << yn(hc.registration.img_residual) << "\n";
   os << "  img_jacobian:         " << yn(hc.registration.img_jacobian) << "\n";
   os << "  intensity_residual:   " << yn(hc.registration.intensity_residual) << "\n";
@@ -292,6 +296,12 @@ inline bool loadConfigFromYaml(const std::vector<std::string>& yaml_paths, Confi
   }
   hc.registration.img_residual = yaml.get<bool>("optimization", "img_residual", true);
   hc.registration.img_jacobian = yaml.get<bool>("optimization", "img_jacobian", true);
+  hc.registration.huber_then_gm = yaml.get<bool>("optimization", "huber_then_gm", false);
+  if (hc.registration.huber_then_gm &&
+      !config_internal::getPositive(yaml, "optimization", "gm_scale", 0.03,
+                                    hc.registration.gm_scale)) {
+    return false;
+  }
   hc.registration.intensity_residual =
       yaml.get<bool>("optimization", "intensity_residual", false);
   if (hc.registration.intensity_residual &&

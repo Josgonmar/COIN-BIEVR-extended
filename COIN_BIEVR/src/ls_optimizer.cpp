@@ -36,13 +36,24 @@ Transform LsqRegistration::computeTransformation(const Transform& T_W_L_init) {
     LOG(I, "***************** optimize *****************");
   }
 
+  gm_phase_ = false;
   for (int i = 0; i < config_.max_iterations && !converged_; i++) {
     Transform delta;
     if (!stepLm(x0, delta)) {
       LOG(W, "lm not converged!!");
       break;
     }
-    converged_ = isConverged(delta);
+    const bool step_converged = isConverged(delta);
+    if (config_.huber_then_gm && !gm_phase_ && step_converged) {
+      // Huber has converged: continue with Geman-McClure. That is a new cost
+      // function, so the LM damping restarts too. Otherwise a lambda grown under
+      // the Huber cost can shrink the first steps enough to pass the convergence
+      // test before the new cost is minimised.
+      gm_phase_ = true;
+      lm_lambda_ = -1.0;
+      continue;
+    }
+    converged_ = step_converged;
   }
 
   return x0;
@@ -64,6 +75,8 @@ double LsqRegistration::linearize(const Transform& T_W_L, Matrix66* H, Vector6* 
   Accumulator identity_accumulator;
   identity_accumulator.huber_delta = config_.huber_delta;
   identity_accumulator.huber_delta_intensity = config_.huber_delta_intensity;
+  identity_accumulator.geometric_gm = gm_phase_;
+  identity_accumulator.gm_scale = config_.gm_scale;
 
   const bool use_intensity = config_.intensity_residual;
   const double intensity_weight = config_.intensity_weight;
